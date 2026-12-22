@@ -126,8 +126,10 @@ export function renderStatusPage(origin: string): string {
 export function renderAuthorizePage(input: {
   error?: string;
   clientName: string;
-  redirectHost: string;
+  redirectOrigin: string;
+  redirectUri: string;
   hiddenFields: Record<string, string>;
+  locked?: boolean;
 }): string {
   const hidden = Object.entries(input.hiddenFields)
     .map(
@@ -145,6 +147,7 @@ export function renderAuthorizePage(input: {
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Authorize LINE MCP</title>
   <style>
+    * { box-sizing: border-box; }
     body {
       margin: 0;
       min-height: 100vh;
@@ -191,18 +194,90 @@ export function renderAuthorizePage(input: {
       border-radius: 10px;
     }
     .meta { font-size: 0.92rem; }
+    .origin {
+      margin: 16px 0;
+      padding: 12px;
+      border-radius: 12px;
+      background: #0d2418;
+      border: 1px solid #3d6d4e;
+    }
+    .origin strong {
+      display: block;
+      margin-top: 6px;
+      font-size: 1.15rem;
+      color: #9dffc0;
+      word-break: break-all;
+    }
+    .uri { word-break: break-all; font-size: 0.85rem; }
+    button[disabled] { opacity: 0.55; cursor: not-allowed; }
   </style>
 </head>
 <body>
   <form method="post" action="/oauth/authorize">
     <h1>Authorize LINE MCP</h1>
-    <p>Claude wants to connect to this Official LINE account connector. Enter the owner secret to approve access.</p>
-    <p class="meta">Client: <strong>${escapeHtml(input.clientName)}</strong><br />Redirect host: <strong>${escapeHtml(input.redirectHost)}</strong></p>
+    <p>A client is requesting access to this Official LINE account connector. Confirm the redirect domain before entering the owner secret.</p>
+    <p class="meta">Client name: <strong>${escapeHtml(input.clientName)}</strong></p>
+    <div class="origin">
+      Redirect domain
+      <strong>${escapeHtml(input.redirectOrigin)}</strong>
+      <div class="uri">${escapeHtml(input.redirectUri)}</div>
+    </div>
     ${error}
     ${hidden}
     <label for="access_secret">Owner secret</label>
-    <input id="access_secret" name="access_secret" type="password" autocomplete="current-password" required />
-    <button type="submit">Approve connection</button>
+    <input id="access_secret" name="access_secret" type="password" autocomplete="current-password" ${input.locked ? "disabled" : "required"} />
+    <button type="submit" ${input.locked ? "disabled" : ""}>Approve connection</button>
+  </form>
+</body>
+</html>`;
+}
+
+export function renderRevokeAllPage(input: { error?: string; success?: string }): string {
+  const error = input.error ? `<p class="error">${escapeHtml(input.error)}</p>` : "";
+  const success = input.success ? `<p class="ok">${escapeHtml(input.success)}</p>` : "";
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Revoke LINE MCP tokens</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: #102016;
+      color: #f4f7f2;
+      font-family: "IBM Plex Sans", "Segoe UI", sans-serif;
+    }
+    form {
+      width: min(440px, calc(100vw - 32px));
+      background: #173022;
+      border: 1px solid #2c5a3d;
+      border-radius: 18px;
+      padding: 28px;
+    }
+    h1 { margin: 0 0 8px; font-size: 1.5rem; }
+    p { color: #c5d7cb; line-height: 1.5; }
+    label { display: block; margin: 18px 0 8px; font-weight: 600; }
+    input, button { width: 100%; padding: 12px; margin-top: 8px; border-radius: 10px; }
+    input { border: 1px solid #3d6d4e; background: #102016; color: white; }
+    button { border: 0; background: #06c755; color: #06210f; font-weight: 700; cursor: pointer; }
+    .error { background: #3b1512; color: #ffd2cc; padding: 12px; border-radius: 10px; }
+    .ok { background: #0d2418; color: #9dffc0; padding: 12px; border-radius: 10px; }
+  </style>
+</head>
+<body>
+  <h1>Revoke all tokens</h1>
+  <p>Enter the owner secret to invalidate every access and refresh token immediately.</p>
+  ${error}
+  ${success}
+  <form method="post" action="/oauth/revoke-all">
+    <label for="access_secret">Owner secret</label>
+    <input id="access_secret" name="access_secret" type="password" required />
+    <button type="submit">Revoke all tokens</button>
   </form>
 </body>
 </html>`;

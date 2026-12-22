@@ -8,6 +8,8 @@ const nextConfig: NextConfig = {
     "@marp-team/marp-cli",
     "@marp-team/marp-core",
     "puppeteer",
+    "pg",
+    "@electric-sql/pglite",
   ],
   async rewrites() {
     return [

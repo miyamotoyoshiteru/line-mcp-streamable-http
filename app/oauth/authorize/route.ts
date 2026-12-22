@@ -1,10 +1,14 @@
 import { htmlResponse, readFormOrJson } from "@/lib/http";
 import {
+  authorizeLockout,
   issueAuthorizationCode,
+  noteAuthorizeFailure,
+  noteAuthorizeSuccess,
   oauthConfigured,
   validateAuthorizeRequest,
   verifyOwnerSecret,
 } from "@/lib/oauth";
+import { clientIp } from "@/lib/oauth-store";
 import { renderAuthorizeError, renderAuthorizePage } from "@/lib/pages";
 
 export const runtime = "nodejs";
@@ -14,19 +18,13 @@ function paramsFromUrl(request: Request): URLSearchParams {
   return new URL(request.url).searchParams;
 }
 
-function redirectHost(redirectUri: string): string {
-  try {
-    return new URL(redirectUri).host;
-  } catch {
-    return "unknown";
-  }
-}
-
-function authorizePage(
+async function authorizePage(
+  request: Request,
   params: URLSearchParams,
   error?: string,
   status = 200,
-): Response {
+  retryAfterSec = 0,
+): Promise<Response> {
   const validated = validateAuthorizeRequest(params);
   if (!validated.ok) {
     return htmlResponse(renderAuthorizeError(validated.error), 400);
@@ -41,15 +39,27 @@ function authorizePage(
     scope: validated.scope,
   };
   if (validated.resource) hiddenFields.resource = validated.resource;
-  return htmlResponse(
+  const lockout = await authorizeLockout(clientIp(request));
+  const locked = lockout.locked || retryAfterSec > 0;
+  const response = htmlResponse(
     renderAuthorizePage({
-      error,
-      clientName: validated.client.client_name || "Claude",
-      redirectHost: redirectHost(validated.redirect_uri),
+      error:
+        error ||
+        (locked
+          ? `Too many incorrect owner secret attempts. Try again in ${lockout.retryAfterSec || retryAfterSec} seconds.`
+          : undefined),
+      clientName: validated.client.client_name || "Unnamed client",
+      redirectOrigin: validated.redirect_origin,
+      redirectUri: validated.redirect_uri,
       hiddenFields,
+      locked,
     }),
-    status,
+    locked ? 429 : status,
   );
+  if (locked) {
+    response.headers.set("Retry-After", String(lockout.retryAfterSec || retryAfterSec));
+  }
+  return response;
 }
 
 export async function GET(request: Request) {
@@ -59,7 +69,7 @@ export async function GET(request: Request) {
       503,
     );
   }
-  return authorizePage(paramsFromUrl(request));
+  return authorizePage(request, paramsFromUrl(request));
 }
 
 export async function POST(request: Request) {
@@ -70,18 +80,40 @@ export async function POST(request: Request) {
     );
   }
 
+  const ip = clientIp(request);
+  const existingLock = await authorizeLockout(ip);
   const form = await readFormOrJson(request);
   const params = new URLSearchParams(form);
   const validated = validateAuthorizeRequest(params);
   if (!validated.ok) {
     return htmlResponse(renderAuthorizeError(validated.error), 400);
   }
+  if (existingLock.locked) {
+    return authorizePage(
+      request,
+      params,
+      `Too many incorrect owner secret attempts. Try again in ${existingLock.retryAfterSec} seconds.`,
+      429,
+      existingLock.retryAfterSec,
+    );
+  }
 
   const candidate = form.access_secret ?? "";
   if (!verifyOwnerSecret(candidate)) {
-    return authorizePage(params, "The owner secret is incorrect.", 401);
+    const failure = await noteAuthorizeFailure(ip);
+    if (failure.locked) {
+      return authorizePage(
+        request,
+        params,
+        `Too many incorrect owner secret attempts. Try again in ${failure.retryAfterSec} seconds.`,
+        429,
+        failure.retryAfterSec,
+      );
+    }
+    return authorizePage(request, params, "The owner secret is incorrect.", 401);
   }
 
+  await noteAuthorizeSuccess(ip);
   const code = issueAuthorizationCode({
     client_id: validated.client_id,
     redirect_uri: validated.redirect_uri,

@@ -1,7 +1,4 @@
-import {
-  oauthAccessSecret,
-  oauthSigningSecret,
-} from "@/lib/config";
+import { oauthAccessSecret, oauthSigningSecret } from "@/lib/config";
 import {
   pkceS256,
   randomToken,
@@ -10,12 +7,26 @@ import {
   verifySignedPayload,
 } from "@/lib/crypto";
 import { mcpResourceUrl, publicOrigin } from "@/lib/origin";
+import {
+  bumpRevocationEpochMs,
+  clearAuthorizeFailures,
+  consumeAuthCode,
+  createTokenFamily,
+  getLockout,
+  getRefreshToken,
+  getRevocationEpochMs,
+  isFamilyRevoked,
+  isJtiRevoked,
+  markRefreshUsed,
+  recordAuthorizeFailure,
+  revokeFamily,
+  revokeJti,
+  storeRefreshToken,
+} from "@/lib/oauth-store";
 
 const ACCESS_TOKEN_TTL_SEC = 60 * 60;
 const REFRESH_TOKEN_TTL_SEC = 60 * 60 * 24 * 30;
 const AUTH_CODE_TTL_SEC = 60 * 5;
-
-const usedAuthCodes = new Map<string, number>();
 
 type ClientRecord = {
   typ: "client";
@@ -39,18 +50,14 @@ type AuthCodeRecord = {
 type TokenRecord = {
   typ: "access" | "refresh";
   jti: string;
+  family_id: string;
   client_id: string;
   scope?: string;
   resource?: string;
   exp: number;
   iat: number;
+  iat_ms: number;
 };
-
-function pruneUsedCodes(now: number) {
-  for (const [jti, exp] of usedAuthCodes.entries()) {
-    if (exp <= now) usedAuthCodes.delete(jti);
-  }
-}
 
 function signingSecretOrThrow(): string {
   const secret = oauthSigningSecret();
@@ -85,6 +92,7 @@ export function authorizationServerMetadata(request: Request) {
     authorization_endpoint: `${origin}/oauth/authorize`,
     token_endpoint: `${origin}/oauth/token`,
     registration_endpoint: `${origin}/oauth/register`,
+    revocation_endpoint: `${origin}/oauth/revoke`,
     response_types_supported: ["code"],
     grant_types_supported: ["authorization_code", "refresh_token"],
     code_challenge_methods_supported: ["S256"],
@@ -102,20 +110,39 @@ export function wwwAuthenticateHeader(request: Request): string {
   return `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`;
 }
 
-function isAllowedRedirectUri(uri: string): boolean {
+export function sanitizeClientName(name?: string): string {
+  const cleaned = (name ?? "")
+    .replace(/[\u0000-\u001F\u007F]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80);
+  return cleaned || "Unnamed client";
+}
+
+export function redirectOrigin(uri: string): string {
+  try {
+    return new URL(uri).origin;
+  } catch {
+    return "unknown";
+  }
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" || hostname === "::1";
+}
+
+export function isAllowedRedirectUri(uri: string): boolean {
   let parsed: URL;
   try {
     parsed = new URL(uri);
   } catch {
     return false;
   }
+  if (parsed.username || parsed.password) return false;
+  if (!parsed.hostname) return false;
   if (parsed.protocol === "https:") return true;
-  if (
-    parsed.protocol === "http:" &&
-    (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
-  ) {
-    return true;
-  }
+  // Claude Code uses RFC 8252 loopback redirects on http://localhost or 127.0.0.1.
+  if (parsed.protocol === "http:" && isLoopbackHost(parsed.hostname)) return true;
   return false;
 }
 
@@ -124,10 +151,12 @@ function redirectUrisMatch(registered: string, requested: string): boolean {
   try {
     const left = new URL(registered);
     const right = new URL(requested);
-    const loopback = (url: URL) =>
-      url.protocol === "http:" &&
-      (url.hostname === "localhost" || url.hostname === "127.0.0.1");
-    if (loopback(left) && loopback(right)) {
+    if (
+      left.protocol === "http:" &&
+      right.protocol === "http:" &&
+      isLoopbackHost(left.hostname) &&
+      isLoopbackHost(right.hostname)
+    ) {
       return left.pathname === right.pathname && left.search === right.search;
     }
   } catch {
@@ -150,7 +179,7 @@ export function issueClientId(input: {
     typ: "client",
     redirect_uris: input.redirect_uris,
     token_endpoint_auth_method: method,
-    client_name: input.client_name,
+    client_name: sanitizeClientName(input.client_name),
     iat: Math.floor(Date.now() / 1000),
   };
   const client_id = `mcpcli.${signPayload(signingSecretOrThrow(), client)}`;
@@ -170,7 +199,13 @@ export function readClient(clientId: string): ClientRecord | null {
   if (!record || record.typ !== "client" || !Array.isArray(record.redirect_uris)) {
     return null;
   }
-  return record;
+  if (!record.redirect_uris.every((uri) => isAllowedRedirectUri(uri))) {
+    return null;
+  }
+  return {
+    ...record,
+    client_name: sanitizeClientName(record.client_name),
+  };
 }
 
 export function clientSecretFor(clientId: string): string {
@@ -211,6 +246,7 @@ export function validateAuthorizeRequest(params: URLSearchParams):
       ok: true;
       client_id: string;
       redirect_uri: string;
+      redirect_origin: string;
       state: string;
       code_challenge: string;
       scope: string;
@@ -237,7 +273,11 @@ export function validateAuthorizeRequest(params: URLSearchParams):
   if (!client) {
     return { ok: false, error: "unknown client_id", redirectable: false };
   }
-  if (!redirectUri || !client.redirect_uris.some((uri) => redirectUrisMatch(uri, redirectUri))) {
+  if (
+    !redirectUri ||
+    !isAllowedRedirectUri(redirectUri) ||
+    !client.redirect_uris.some((uri) => redirectUrisMatch(uri, redirectUri))
+  ) {
     return { ok: false, error: "redirect_uri is not registered for this client", redirectable: false };
   }
   if (!codeChallenge || method !== "S256") {
@@ -253,6 +293,7 @@ export function validateAuthorizeRequest(params: URLSearchParams):
     ok: true,
     client_id: clientId,
     redirect_uri: redirectUri,
+    redirect_origin: redirectOrigin(redirectUri),
     state,
     code_challenge: codeChallenge,
     scope,
@@ -288,25 +329,64 @@ export function issueAuthorizationCode(input: {
   return signPayload(signingSecretOrThrow(), record);
 }
 
-function issueToken(record: Omit<TokenRecord, "jti" | "iat" | "exp"> & { ttl: number }): string {
-  const now = Math.floor(Date.now() / 1000);
-  const payload: TokenRecord = {
-    typ: record.typ,
+async function issueTokenPair(input: {
+  client_id: string;
+  family_id: string;
+  scope?: string;
+  resource?: string;
+}): Promise<{ access_token: string; refresh_token: string }> {
+  const nowMs = Date.now();
+  const now = Math.floor(nowMs / 1000);
+  const access: TokenRecord = {
+    typ: "access",
     jti: randomToken(16),
-    client_id: record.client_id,
-    scope: record.scope,
-    resource: record.resource,
+    family_id: input.family_id,
+    client_id: input.client_id,
+    scope: input.scope,
+    resource: input.resource,
     iat: now,
-    exp: now + record.ttl,
+    iat_ms: nowMs,
+    exp: now + ACCESS_TOKEN_TTL_SEC,
   };
-  return signPayload(signingSecretOrThrow(), payload);
+  const refresh: TokenRecord = {
+    typ: "refresh",
+    jti: randomToken(16),
+    family_id: input.family_id,
+    client_id: input.client_id,
+    scope: input.scope,
+    resource: input.resource,
+    iat: now,
+    iat_ms: nowMs,
+    exp: now + REFRESH_TOKEN_TTL_SEC,
+  };
+  await storeRefreshToken({
+    jti: refresh.jti,
+    familyId: refresh.family_id,
+    clientId: refresh.client_id,
+    expiresAt: refresh.exp,
+  });
+  return {
+    access_token: signPayload(signingSecretOrThrow(), access),
+    refresh_token: signPayload(signingSecretOrThrow(), refresh),
+  };
 }
 
-export function readAccessToken(token: string): TokenRecord | null {
+async function tokenIsActive(record: TokenRecord): Promise<boolean> {
+  const now = Math.floor(Date.now() / 1000);
+  if (record.exp <= now) return false;
+  const epoch = await getRevocationEpochMs();
+  const issuedAt = record.iat_ms || record.iat * 1000;
+  if (issuedAt < epoch) return false;
+  if (await isJtiRevoked(record.jti)) return false;
+  if (record.family_id && (await isFamilyRevoked(record.family_id))) return false;
+  return true;
+}
+
+export async function readAccessToken(token: string): Promise<TokenRecord | null> {
   if (!oauthSigningSecret()) return null;
   const record = verifySignedPayload<TokenRecord>(oauthSigningSecret(), token);
   if (!record || record.typ !== "access") return null;
-  if (record.exp <= Math.floor(Date.now() / 1000)) return null;
+  if (!(await tokenIsActive(record))) return null;
   return record;
 }
 
@@ -334,10 +414,10 @@ function authenticateClient(
   }
 }
 
-export function exchangeToken(
+export async function exchangeToken(
   form: Record<string, string>,
   authorizationHeader: string | null,
-):
+): Promise<
   | {
       ok: true;
       body: {
@@ -348,7 +428,8 @@ export function exchangeToken(
         scope: string;
       };
     }
-  | { ok: false; status: number; error: string; error_description: string } {
+  | { ok: false; status: number; error: string; error_description: string }
+> {
   if (!oauthConfigured()) {
     return {
       ok: false,
@@ -384,7 +465,6 @@ export function exchangeToken(
     const verifier = form.code_verifier ?? "";
     const record = verifySignedPayload<AuthCodeRecord>(signingSecretOrThrow(), code);
     const now = Math.floor(Date.now() / 1000);
-    pruneUsedCodes(now);
     if (!record || record.typ !== "code" || record.exp <= now) {
       return {
         ok: false,
@@ -393,7 +473,7 @@ export function exchangeToken(
         error_description: "authorization code is invalid or expired",
       };
     }
-    if (usedAuthCodes.has(record.jti)) {
+    if (!(await consumeAuthCode(record.jti, record.exp))) {
       return {
         ok: false,
         status: 400,
@@ -417,27 +497,22 @@ export function exchangeToken(
         error_description: "PKCE verification failed",
       };
     }
-    usedAuthCodes.set(record.jti, record.exp);
+    const familyId = randomToken(16);
+    await createTokenFamily(familyId, clientId);
     const scope = record.scope || "mcp";
+    const tokens = await issueTokenPair({
+      client_id: clientId,
+      family_id: familyId,
+      scope,
+      resource: record.resource,
+    });
     return {
       ok: true,
       body: {
-        access_token: issueToken({
-          typ: "access",
-          client_id: clientId,
-          scope,
-          resource: record.resource,
-          ttl: ACCESS_TOKEN_TTL_SEC,
-        }),
+        access_token: tokens.access_token,
         token_type: "Bearer",
         expires_in: ACCESS_TOKEN_TTL_SEC,
-        refresh_token: issueToken({
-          typ: "refresh",
-          client_id: clientId,
-          scope,
-          resource: record.resource,
-          ttl: REFRESH_TOKEN_TTL_SEC,
-        }),
+        refresh_token: tokens.refresh_token,
         scope,
       },
     };
@@ -455,26 +530,42 @@ export function exchangeToken(
         error_description: "refresh token is invalid or expired",
       };
     }
+    const stored = await getRefreshToken(record.jti);
+    const familyRevoked = record.family_id ? await isFamilyRevoked(record.family_id) : true;
+    const epoch = await getRevocationEpochMs();
+    const issuedAt = record.iat_ms || record.iat * 1000;
+    if (
+      !stored ||
+      stored.client_id !== clientId ||
+      stored.status !== "active" ||
+      familyRevoked ||
+      issuedAt < epoch ||
+      (await isJtiRevoked(record.jti))
+    ) {
+      if (record.family_id) await revokeFamily(record.family_id);
+      return {
+        ok: false,
+        status: 400,
+        error: "invalid_grant",
+        error_description: "refresh token is invalid, expired, or already used",
+      };
+    }
+    await markRefreshUsed(record.jti);
+    await revokeJti(record.jti, record.family_id, record.exp);
     const scope = record.scope || "mcp";
+    const tokens = await issueTokenPair({
+      client_id: clientId,
+      family_id: record.family_id,
+      scope,
+      resource: record.resource,
+    });
     return {
       ok: true,
       body: {
-        access_token: issueToken({
-          typ: "access",
-          client_id: clientId,
-          scope,
-          resource: record.resource,
-          ttl: ACCESS_TOKEN_TTL_SEC,
-        }),
+        access_token: tokens.access_token,
         token_type: "Bearer",
         expires_in: ACCESS_TOKEN_TTL_SEC,
-        refresh_token: issueToken({
-          typ: "refresh",
-          client_id: clientId,
-          scope,
-          resource: record.resource,
-          ttl: REFRESH_TOKEN_TTL_SEC,
-        }),
+        refresh_token: tokens.refresh_token,
         scope,
       },
     };
@@ -486,6 +577,32 @@ export function exchangeToken(
     error: "unsupported_grant_type",
     error_description: "grant_type must be authorization_code or refresh_token",
   };
+}
+
+export async function revokePresentedToken(token: string): Promise<void> {
+  if (!oauthSigningSecret() || !token) return;
+  const record = verifySignedPayload<TokenRecord>(oauthSigningSecret(), token);
+  if (!record || (record.typ !== "access" && record.typ !== "refresh")) return;
+  await revokeJti(record.jti, record.family_id, record.exp);
+  if (record.typ === "refresh" && record.family_id) {
+    await revokeFamily(record.family_id);
+  }
+}
+
+export async function revokeAllTokens(): Promise<void> {
+  await bumpRevocationEpochMs();
+}
+
+export async function authorizeLockout(ip: string) {
+  return getLockout(ip);
+}
+
+export async function noteAuthorizeFailure(ip: string) {
+  return recordAuthorizeFailure(ip);
+}
+
+export async function noteAuthorizeSuccess(ip: string) {
+  await clearAuthorizeFailures(ip);
 }
 
 export function bearerTokenFromRequest(request: Request): string | null {

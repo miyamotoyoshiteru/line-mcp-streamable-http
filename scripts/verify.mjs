@@ -155,6 +155,22 @@ async function main() {
   if (!authorizeHtml.includes("Owner secret")) {
     throw new Error("authorize page missing owner secret field");
   }
+  if (!authorizeHtml.includes("https://claude.ai")) {
+    throw new Error("authorize page missing verified redirect origin");
+  }
+
+  const badRedirect = await fetch(`${baseUrl}/oauth/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      client_name: "Evil",
+      redirect_uris: ["http://evil.example/callback"],
+      token_endpoint_auth_method: "none",
+    }),
+  });
+  if (badRedirect.status !== 400) {
+    throw new Error(`non-https redirect expected 400, got ${badRedirect.status}`);
+  }
 
   const wrong = await fetch(`${baseUrl}/oauth/authorize`, {
     method: "POST",
@@ -259,8 +275,177 @@ async function main() {
     throw new Error(`unexpected tools: ${names.join(", ")}`);
   }
 
+  const refreshed = await (
+    await expectStatus("/oauth/token", 200, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: tokens.refresh_token,
+        client_id: registered.client_id,
+      }),
+    })
+  ).json();
+  if (!refreshed.access_token || !refreshed.refresh_token) {
+    throw new Error("refresh rotation did not return new tokens");
+  }
+  if (refreshed.refresh_token === tokens.refresh_token) {
+    throw new Error("refresh token was not rotated");
+  }
+
+  const reused = await fetch(`${baseUrl}/oauth/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: tokens.refresh_token,
+      client_id: registered.client_id,
+    }),
+  });
+  if (reused.status !== 400) {
+    throw new Error(`reused refresh token expected 400, got ${reused.status}`);
+  }
+
+  const revokedFamilyMcp = await fetch(`${baseUrl}/mcp`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json",
+      authorization: `Bearer ${refreshed.access_token}`,
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }),
+  });
+  if (revokedFamilyMcp.status !== 401) {
+    throw new Error(`family revocation expected /mcp 401, got ${revokedFamilyMcp.status}`);
+  }
+
+  const second = await issueTokens();
+  await expectStatus("/oauth/revoke", 200, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token: second.access_token }),
+  });
+  const revokedAccess = await fetch(`${baseUrl}/mcp`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json",
+      authorization: `Bearer ${second.access_token}`,
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/list", params: {} }),
+  });
+  if (revokedAccess.status !== 401) {
+    throw new Error(`revoked access token expected /mcp 401, got ${revokedAccess.status}`);
+  }
+
+  const third = await issueTokens();
+  await expectStatus("/oauth/revoke-all", 200, {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      accept: "application/json",
+    },
+    body: new URLSearchParams({ access_secret: ownerSecret }),
+  });
+  const afterRevokeAll = await fetch(`${baseUrl}/mcp`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json",
+      authorization: `Bearer ${third.access_token}`,
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/list", params: {} }),
+  });
+  if (afterRevokeAll.status !== 401) {
+    throw new Error(`revoke-all expected /mcp 401, got ${afterRevokeAll.status}`);
+  }
+
+  const lockClient = await registerClient();
+  const lockPkce = pkce();
+  let saw429 = false;
+  for (let i = 0; i < 6; i += 1) {
+    const attempt = await fetch(`${baseUrl}/oauth/authorize`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        response_type: "code",
+        client_id: lockClient.client_id,
+        redirect_uri: redirectUri,
+        state: "lock-state",
+        code_challenge: lockPkce.challenge,
+        code_challenge_method: "S256",
+        access_secret: "definitely-wrong-secret",
+      }),
+      redirect: "manual",
+    });
+    if (attempt.status === 429) {
+      saw429 = true;
+      const retryAfter = attempt.headers.get("retry-after");
+      if (!retryAfter) throw new Error("429 missing Retry-After");
+      const html = await attempt.text();
+      if (!html.toLowerCase().includes("too many")) {
+        throw new Error("429 lockout message missing");
+      }
+      break;
+    }
+  }
+  if (!saw429) throw new Error("expected 429 after repeated wrong owner secrets");
+
   console.log("verification passed");
   console.log(`tools: ${names.join(", ")}`);
+}
+
+async function registerClient() {
+  const redirectUri = "https://claude.ai/api/mcp/auth_callback";
+  return (
+    await expectStatus("/oauth/register", 201, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        client_name: "Claude",
+        redirect_uris: [redirectUri],
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        token_endpoint_auth_method: "none",
+      }),
+    })
+  ).json();
+}
+
+async function issueTokens() {
+  const redirectUri = "https://claude.ai/api/mcp/auth_callback";
+  const registered = await registerClient();
+  const { verifier, challenge } = pkce();
+  const approved = await fetch(`${baseUrl}/oauth/authorize`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      response_type: "code",
+      client_id: registered.client_id,
+      redirect_uri: redirectUri,
+      state: "verify-state",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      access_secret: ownerSecret,
+    }),
+    redirect: "manual",
+  });
+  if (approved.status !== 302) {
+    throw new Error(`approve expected 302, got ${approved.status} ${await approved.text()}`);
+  }
+  const code = new URL(approved.headers.get("location")).searchParams.get("code");
+  const tokenResponse = await expectStatus("/oauth/token", 200, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      code,
+      redirect_uri: redirectUri,
+      client_id: registered.client_id,
+      code_verifier: verifier,
+    }),
+  });
+  return tokenResponse.json();
 }
 
 main().catch((error) => {

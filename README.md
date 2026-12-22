@@ -13,7 +13,9 @@ This project does not modify any existing LINE bot or webhook. It only wraps the
 - `GET /.well-known/oauth-authorization-server` — RFC 8414
 - `POST /oauth/register` — Dynamic Client Registration
 - `GET|POST /oauth/authorize` — owner consent
-- `POST /oauth/token` — PKCE token exchange and refresh
+- `POST /oauth/token` — PKCE token exchange and refresh-token rotation
+- `POST /oauth/revoke` — RFC 7009 token revocation
+- `GET|POST /oauth/revoke-all` — owner-secret form to revoke every token
 
 ## Secrets
 

@@ -5,7 +5,7 @@ import { jsonResponse, withCors } from "@/lib/http";
 
 export async function handleMcpRequest(request: Request): Promise<Response> {
   const token = bearerTokenFromRequest(request);
-  if (!token || !readAccessToken(token)) {
+  if (!token || !(await readAccessToken(token))) {
     return jsonResponse(
       { error: "unauthorized", error_description: "Bearer access token required" },
       401,

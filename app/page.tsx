@@ -158,6 +158,8 @@ export default async function HomePage() {
         </ol>
         <p>
           Health check: <a href="/health">/health</a>
+          {" · "}
+          Revoke tokens: <a href="/oauth/revoke-all">/oauth/revoke-all</a>
         </p>
       </section>
     </main>
