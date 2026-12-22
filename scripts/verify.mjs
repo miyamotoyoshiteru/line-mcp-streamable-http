@@ -303,6 +303,7 @@ async function main() {
     "get_follower_ids",
     "get_message_quota",
     "get_profile",
+    "get_recent_messages",
     "get_rich_menu_list",
     "push_flex_message",
     "push_text_message",

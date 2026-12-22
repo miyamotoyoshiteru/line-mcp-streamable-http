@@ -16,7 +16,9 @@ import {
   LINE_BOT_MCP_SERVER_VERSION,
   USER_AGENT,
 } from "@line/line-bot-mcp-server/dist/version.js";
+import { z } from "zod";
 import { loadLineCredentials } from "@/lib/line-config";
+import { getRecentMessages } from "@/lib/line-messages";
 
 const MISSING_TOKEN_MESSAGE = "LINE Channel Access Token is not configured yet";
 
@@ -63,6 +65,7 @@ export async function createLineMcpServer(): Promise<McpServer> {
     version: LINE_BOT_MCP_SERVER_VERSION,
   });
 
+  const registerTool = server.registerTool.bind(server);
   wrapRegisterTool(server);
 
   new PushTextMessage(messagingApiClient, destinationUserId).register(server);
@@ -77,6 +80,38 @@ export async function createLineMcpServer(): Promise<McpServer> {
   new CancelRichMenuDefault(messagingApiClient).register(server);
   new CreateRichMenu(messagingApiClient, lineBlobClient).register(server);
   new GetFollowerIds(messagingApiClient).register(server);
+
+  registerTool(
+    "get_recent_messages",
+    {
+      title: "Get Recent Messages",
+      description:
+        "Retrieve recent incoming Official LINE messages (both 1:1 and group), including sender, groupId/groupName, timestamp (JST and ISO), and message text.",
+      inputSchema: {
+        limit: z.number().int().min(1).max(100).optional().describe("Maximum messages to return. Default 20."),
+        group_id: z.string().optional().describe("Filter by LINE group or room ID."),
+        user_id: z.string().optional().describe("Filter by LINE user ID."),
+        source_type: z.enum(["user", "group", "room"]).optional().describe("Filter by source type."),
+        since: z
+          .string()
+          .optional()
+          .describe("Only messages at or after this ISO-8601 timestamp or epoch milliseconds."),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ limit, group_id, user_id, source_type, since }) => {
+      const messages = await getRecentMessages({
+        limit,
+        groupId: group_id,
+        userId: user_id,
+        sourceType: source_type,
+        since,
+      });
+      return {
+        content: [{ type: "text", text: JSON.stringify(messages) }],
+      };
+    },
+  );
 
   return server;
 }

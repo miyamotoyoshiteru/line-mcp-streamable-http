@@ -16,6 +16,8 @@ This project does not modify any existing LINE bot or webhook. It only wraps the
 - `POST /oauth/token` — PKCE token exchange and refresh-token rotation
 - `POST /oauth/revoke` — RFC 7009 token revocation
 - `GET|POST /oauth/revoke-all` — owner-secret form to revoke every token
+- `POST /api/messages/ingest` — authenticated ingest for incoming LINE messages
+- MCP tool `get_recent_messages` — read stored incoming 1:1 and group messages
 
 ## Secrets
 
