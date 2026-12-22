@@ -1,0 +1,30 @@
+{
+  "name": "line-mcp-streamable-http",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Remote MCP server exposing LINE Official Account tools over Streamable HTTP with MCP OAuth 2.1",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "next dev --port 3000",
+    "build": "next build",
+    "start": "next start --port 3000",
+    "verify": "node scripts/verify.mjs"
+  },
+  "dependencies": {
+    "@line/bot-sdk": "^11.5.0",
+    "@line/line-bot-mcp-server": "0.5.0",
+    "@modelcontextprotocol/sdk": "^1.25.2",
+    "next": "^15.5.9",
+    "react": "^19.2.3",
+    "react-dom": "^19.2.3",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "^5.9.3"
+  }
+}
