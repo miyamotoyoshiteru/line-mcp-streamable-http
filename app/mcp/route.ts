@@ -16,6 +16,6 @@ export async function DELETE(request: Request) {
   return handleMcpRequest(request);
 }
 
-export async function OPTIONS() {
-  return corsPreflight();
+export async function OPTIONS(request: Request) {
+  return corsPreflight(request);
 }

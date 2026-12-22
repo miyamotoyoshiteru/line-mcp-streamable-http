@@ -11,11 +11,13 @@ export async function POST(request: Request) {
     return jsonResponse(
       { error: result.error, error_description: result.error_description },
       result.status,
+      {},
+      request,
     );
   }
-  return jsonResponse(result.body);
+  return jsonResponse(result.body, 200, {}, request);
 }
 
-export async function OPTIONS() {
-  return corsPreflight();
+export async function OPTIONS(request: Request) {
+  return corsPreflight(request);
 }

@@ -10,9 +10,9 @@ export async function GET(
 ) {
   const { path } = await context.params;
   const resourcePath = `/${path.join("/")}`;
-  return jsonResponse(protectedResourceMetadata(request, resourcePath));
+  return jsonResponse(protectedResourceMetadata(request, resourcePath), 200, {}, request);
 }
 
-export async function OPTIONS() {
-  return corsPreflight();
+export async function OPTIONS(request: Request) {
+  return corsPreflight(request);
 }

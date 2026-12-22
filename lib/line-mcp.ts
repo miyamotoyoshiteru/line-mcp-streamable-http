@@ -16,10 +16,9 @@ import {
   LINE_BOT_MCP_SERVER_VERSION,
   USER_AGENT,
 } from "@line/line-bot-mcp-server/dist/version.js";
-import { channelAccessToken, destinationUserId } from "@/lib/config";
+import { loadLineCredentials } from "@/lib/line-config";
 
-const MISSING_TOKEN_MESSAGE =
-  "CHANNEL_ACCESS_TOKEN is not configured. Add the LINE Messaging API channel access token in App Secrets, then retry this tool.";
+const MISSING_TOKEN_MESSAGE = "LINE Channel Access Token is not configured yet";
 
 type ToolHandler = (...args: unknown[]) => unknown;
 
@@ -27,7 +26,8 @@ function wrapRegisterTool(server: McpServer) {
   const original = server.registerTool.bind(server);
   server.registerTool = ((name: string, config: unknown, handler: ToolHandler) => {
     const wrapped: ToolHandler = async (...args: unknown[]) => {
-      if (!channelAccessToken()) {
+      const { channelAccessToken } = await loadLineCredentials();
+      if (!channelAccessToken) {
         return {
           isError: true,
           content: [{ type: "text", text: MISSING_TOKEN_MESSAGE }],
@@ -39,13 +39,12 @@ function wrapRegisterTool(server: McpServer) {
   }) as typeof server.registerTool;
 }
 
-export function createLineMcpServer(): McpServer {
-  const token = channelAccessToken();
-  const destinationId = destinationUserId();
+export async function createLineMcpServer(): Promise<McpServer> {
+  const { channelAccessToken, destinationUserId } = await loadLineCredentials();
   const messagingApiBaseUrl = process.env.LINE_MESSAGING_API_BASE_URL;
 
   const messagingApiClient = new messagingApi.MessagingApiClient({
-    channelAccessToken: token,
+    channelAccessToken,
     baseURL: messagingApiBaseUrl,
     defaultHeaders: {
       "User-Agent": USER_AGENT,
@@ -53,7 +52,7 @@ export function createLineMcpServer(): McpServer {
   });
 
   const lineBlobClient = new messagingApi.MessagingApiBlobClient({
-    channelAccessToken: token,
+    channelAccessToken,
     defaultHeaders: {
       "User-Agent": USER_AGENT,
     },
@@ -66,11 +65,11 @@ export function createLineMcpServer(): McpServer {
 
   wrapRegisterTool(server);
 
-  new PushTextMessage(messagingApiClient, destinationId).register(server);
-  new PushFlexMessage(messagingApiClient, destinationId).register(server);
+  new PushTextMessage(messagingApiClient, destinationUserId).register(server);
+  new PushFlexMessage(messagingApiClient, destinationUserId).register(server);
   new BroadcastTextMessage(messagingApiClient).register(server);
   new BroadcastFlexMessage(messagingApiClient).register(server);
-  new GetProfile(messagingApiClient, destinationId).register(server);
+  new GetProfile(messagingApiClient, destinationUserId).register(server);
   new GetMessageQuota(messagingApiClient).register(server);
   new GetRichMenuList(messagingApiClient).register(server);
   new DeleteRichMenu(messagingApiClient).register(server);

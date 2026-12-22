@@ -1,5 +1,6 @@
 import { corsPreflight, jsonResponse } from "@/lib/http";
 import { issueClientId, oauthConfigured, parseRegistrationBody } from "@/lib/oauth";
+import { clientIp, consumeRegisterSlot } from "@/lib/oauth-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -12,6 +13,21 @@ export async function POST(request: Request) {
         error_description: "OAuth secrets are not configured",
       },
       503,
+      {},
+      request,
+    );
+  }
+
+  const slot = await consumeRegisterSlot(clientIp(request));
+  if (slot.locked) {
+    return jsonResponse(
+      {
+        error: "temporarily_unavailable",
+        error_description: "Too many client registration attempts",
+      },
+      429,
+      { "Retry-After": String(slot.retryAfterSec) },
+      request,
     );
   }
 
@@ -22,6 +38,8 @@ export async function POST(request: Request) {
     return jsonResponse(
       { error: "invalid_client_metadata", error_description: "JSON body required" },
       400,
+      {},
+      request,
     );
   }
 
@@ -30,6 +48,8 @@ export async function POST(request: Request) {
     return jsonResponse(
       { error: "invalid_client_metadata", error_description: parsed.error },
       400,
+      {},
+      request,
     );
   }
 
@@ -47,9 +67,11 @@ export async function POST(request: Request) {
       client_name: issued.client.client_name,
     },
     201,
+    {},
+    request,
   );
 }
 
-export async function OPTIONS() {
-  return corsPreflight();
+export async function OPTIONS(request: Request) {
+  return corsPreflight(request);
 }

@@ -10,10 +10,11 @@ export async function handleMcpRequest(request: Request): Promise<Response> {
       { error: "unauthorized", error_description: "Bearer access token required" },
       401,
       { "WWW-Authenticate": wwwAuthenticateHeader(request) },
+      request,
     );
   }
 
-  const server = createLineMcpServer();
+  const server = await createLineMcpServer();
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
@@ -22,7 +23,7 @@ export async function handleMcpRequest(request: Request): Promise<Response> {
   try {
     await server.connect(transport);
     const response = await transport.handleRequest(request);
-    return withCors(response);
+    return withCors(response, request);
   } catch (error) {
     const message = error instanceof Error ? error.message : "MCP request failed";
     return jsonResponse(
@@ -32,6 +33,8 @@ export async function handleMcpRequest(request: Request): Promise<Response> {
         id: null,
       },
       500,
+      {},
+      request,
     );
   } finally {
     await transport.close().catch(() => undefined);

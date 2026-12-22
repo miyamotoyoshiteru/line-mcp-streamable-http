@@ -1,5 +1,6 @@
 import { headers } from "next/headers";
-import { configurationStatus } from "@/lib/config";
+import { oauthConfigurationStatus } from "@/lib/config";
+import { lineConfigStatus } from "@/lib/line-config";
 import { mcpResourceUrl } from "@/lib/origin";
 
 export const dynamic = "force-dynamic";
@@ -24,7 +25,8 @@ function StatusPill({ ok, optional = false }: { ok: boolean; optional?: boolean 
 export default async function HomePage() {
   const headerStore = await headers();
   const origin = originFromHeaders(headerStore);
-  const status = configurationStatus();
+  const oauthStatus = oauthConfigurationStatus();
+  const lineStatus = await lineConfigStatus();
   const mcpUrl = mcpResourceUrl(origin);
 
   return (
@@ -104,6 +106,25 @@ export default async function HomePage() {
         ol { padding-left: 18px; }
         li { margin: 8px 0; }
         a { color: var(--line-dark); }
+        label { display: block; margin: 12px 0 6px; font-weight: 600; }
+        input[type="password"], input[type="text"] {
+          width: 100%;
+          box-sizing: border-box;
+          border: 1px solid #c9d8cc;
+          border-radius: 10px;
+          padding: 10px 12px;
+        }
+        .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+        button {
+          border: 0;
+          border-radius: 10px;
+          padding: 10px 14px;
+          background: #06c755;
+          color: #06210f;
+          font-weight: 700;
+          cursor: pointer;
+        }
+        button.secondary { background: #e7f0e8; color: #122018; }
       `}</style>
       <div className="brand">
         <span className="mark" /> LINE Official MCP
@@ -115,33 +136,57 @@ export default async function HomePage() {
         on this page.
       </p>
       <section className="card">
-        <h2>Secret status</h2>
+        <h2>Configuration status</h2>
         <dl>
           <div className="row">
             <dt>CHANNEL_ACCESS_TOKEN</dt>
             <dd>
-              <StatusPill ok={status.CHANNEL_ACCESS_TOKEN} />
+              <StatusPill ok={lineStatus.CHANNEL_ACCESS_TOKEN} />
             </dd>
           </div>
           <div className="row">
             <dt>DESTINATION_USER_ID</dt>
             <dd>
-              <StatusPill ok={status.DESTINATION_USER_ID} optional />
+              <StatusPill ok={lineStatus.DESTINATION_USER_ID} optional />
             </dd>
           </div>
           <div className="row">
             <dt>OAUTH_ACCESS_SECRET</dt>
             <dd>
-              <StatusPill ok={status.OAUTH_ACCESS_SECRET} />
+              <StatusPill ok={oauthStatus.OAUTH_ACCESS_SECRET} />
             </dd>
           </div>
           <div className="row">
             <dt>OAUTH_SIGNING_SECRET</dt>
             <dd>
-              <StatusPill ok={status.OAUTH_SIGNING_SECRET} />
+              <StatusPill ok={oauthStatus.OAUTH_SIGNING_SECRET} />
             </dd>
           </div>
         </dl>
+      </section>
+      <section className="card">
+        <h2>Owner setup</h2>
+        <p>
+          Enter the owner secret to save or clear the LINE Messaging API credentials. Saved values
+          are encrypted in the app database and never shown again.
+        </p>
+        <form method="post" action="/setup">
+          <label htmlFor="access_secret">Owner secret</label>
+          <input id="access_secret" name="access_secret" type="password" required />
+          <label htmlFor="channel_access_token">LINE channel access token</label>
+          <input id="channel_access_token" name="channel_access_token" type="password" />
+          <label htmlFor="destination_user_id">Default destination user ID (optional)</label>
+          <input id="destination_user_id" name="destination_user_id" type="text" />
+          <div className="actions">
+            <button type="submit">Save LINE settings</button>
+            <button className="secondary" type="submit" name="clear_channel_access_token" value="1">
+              Clear channel access token
+            </button>
+            <button className="secondary" type="submit" name="clear_destination_user_id" value="1">
+              Clear destination user ID
+            </button>
+          </div>
+        </form>
       </section>
       <section className="card">
         <h2>Connect in Claude</h2>

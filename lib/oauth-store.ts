@@ -1,8 +1,12 @@
 import { sql } from "@/lib/db";
 
 const MAX_FAILURES = 5;
+const GLOBAL_MAX_FAILURES = 20;
 const WINDOW_SEC = 15 * 60;
 const LOCKOUT_SEC = 15 * 60;
+const GLOBAL_BUCKET = "__global__";
+const REGISTER_IP_MAX = 30;
+const REGISTER_GLOBAL_MAX = 120;
 
 export type LockoutState = {
   locked: boolean;
@@ -129,7 +133,7 @@ export async function consumeAuthCode(jti: string, expiresAt: number): Promise<b
   return inserted.length > 0;
 }
 
-export async function getLockout(ip: string): Promise<LockoutState> {
+async function readBucket(ip: string): Promise<LockoutState> {
   const now = nowSec();
   const rows = await sql<{
     failures: number;
@@ -151,9 +155,9 @@ export async function getLockout(ip: string): Promise<LockoutState> {
   return { locked: false, retryAfterSec: 0, failures: Number(row.failures) };
 }
 
-export async function recordAuthorizeFailure(ip: string): Promise<LockoutState> {
+async function bumpBucket(ip: string, maxFailures: number): Promise<LockoutState> {
   const now = nowSec();
-  const current = await getLockout(ip);
+  const current = await readBucket(ip);
   if (current.locked) return current;
 
   const rows = await sql<{
@@ -164,7 +168,7 @@ export async function recordAuthorizeFailure(ip: string): Promise<LockoutState> 
   const windowStarted = row ? Number(row.window_started) : now;
   const resetWindow = !row || now - windowStarted >= WINDOW_SEC;
   const failures = resetWindow ? 1 : Number(row.failures) + 1;
-  const lockedUntil = failures >= MAX_FAILURES ? now + LOCKOUT_SEC : 0;
+  const lockedUntil = failures >= maxFailures ? now + LOCKOUT_SEC : 0;
 
   await sql(
     `insert into oauth_authorize_attempts (ip, failures, locked_until, window_started)
@@ -182,11 +186,90 @@ export async function recordAuthorizeFailure(ip: string): Promise<LockoutState> 
   return { locked: false, retryAfterSec: 0, failures };
 }
 
+export async function getLockout(ip: string): Promise<LockoutState> {
+  const [perIp, global] = await Promise.all([readBucket(ip), readBucket(GLOBAL_BUCKET)]);
+  if (perIp.locked || global.locked) {
+    return {
+      locked: true,
+      retryAfterSec: Math.max(perIp.retryAfterSec, global.retryAfterSec),
+      failures: perIp.failures + global.failures,
+    };
+  }
+  return perIp;
+}
+
+export async function recordAuthorizeFailure(ip: string): Promise<LockoutState> {
+  const current = await getLockout(ip);
+  if (current.locked) return current;
+  const [perIp, global] = await Promise.all([
+    bumpBucket(ip, MAX_FAILURES),
+    bumpBucket(GLOBAL_BUCKET, GLOBAL_MAX_FAILURES),
+  ]);
+  if (perIp.locked || global.locked) {
+    return {
+      locked: true,
+      retryAfterSec: Math.max(perIp.retryAfterSec, global.retryAfterSec),
+      failures: perIp.failures + global.failures,
+    };
+  }
+  return perIp;
+}
+
 export async function clearAuthorizeFailures(ip: string): Promise<void> {
   await sql("delete from oauth_authorize_attempts where ip = $1", [ip]);
 }
 
 export function clientIp(request: Request): string {
-  const forwarded = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  return forwarded || request.headers.get("x-real-ip")?.trim() || "unknown";
+  const vercel = request.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim();
+  if (vercel) return vercel;
+  const realIp = request.headers.get("x-real-ip")?.trim();
+  if (realIp) return realIp;
+  const forwarded = request.headers.get("x-forwarded-for");
+  if (forwarded) {
+    const parts = forwarded
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1] ?? "unknown";
+  }
+  return "unknown";
+}
+
+export async function consumeRegisterSlot(ip: string): Promise<LockoutState> {
+  const now = nowSec();
+  for (const [bucket, max] of [
+    [ip, REGISTER_IP_MAX],
+    [GLOBAL_BUCKET, REGISTER_GLOBAL_MAX],
+  ] as const) {
+    const rows = await sql<{
+      hits: number;
+      window_started: number | string;
+      locked_until: number | string;
+    }>(
+      "select hits, window_started, locked_until from oauth_register_attempts where bucket = $1",
+      [bucket],
+    );
+    const row = rows[0];
+    const lockedUntil = Number(row?.locked_until ?? 0);
+    if (lockedUntil > now) {
+      return { locked: true, retryAfterSec: lockedUntil - now, failures: Number(row?.hits ?? 0) };
+    }
+    const windowStarted = row ? Number(row.window_started) : now;
+    const reset = !row || now - windowStarted >= WINDOW_SEC;
+    const hits = reset ? 1 : Number(row.hits) + 1;
+    const nextLock = hits > max ? now + LOCKOUT_SEC : 0;
+    await sql(
+      `insert into oauth_register_attempts (bucket, hits, window_started, locked_until)
+       values ($1, $2, $3, $4)
+       on conflict (bucket) do update set
+         hits = excluded.hits,
+         window_started = excluded.window_started,
+         locked_until = excluded.locked_until`,
+      [bucket, hits, reset ? now : windowStarted, nextLock],
+    );
+    if (nextLock > now) {
+      return { locked: true, retryAfterSec: LOCKOUT_SEC, failures: hits };
+    }
+  }
+  return { locked: false, retryAfterSec: 0, failures: 0 };
 }

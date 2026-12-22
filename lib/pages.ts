@@ -1,4 +1,4 @@
-import { configurationStatus } from "@/lib/config";
+import { oauthConfigurationStatus } from "@/lib/config";
 import { escapeHtml } from "@/lib/http";
 import { mcpResourceUrl } from "@/lib/origin";
 
@@ -9,7 +9,11 @@ function statusPill(ok: boolean, optional = false): string {
 }
 
 export function renderStatusPage(origin: string): string {
-  const status = configurationStatus();
+  const status = {
+    CHANNEL_ACCESS_TOKEN: false,
+    DESTINATION_USER_ID: false,
+    ...oauthConfigurationStatus(),
+  };
   const mcpUrl = mcpResourceUrl(origin);
   return `<!doctype html>
 <html lang="en">

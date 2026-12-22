@@ -73,6 +73,19 @@ async function main() {
     throw new Error("status page leaked OAUTH_ACCESS_SECRET");
   }
 
+  const corsDenied = await fetch(`${baseUrl}/.well-known/oauth-authorization-server`, {
+    headers: { origin: "https://evil.example" },
+  });
+  if (corsDenied.headers.get("access-control-allow-origin")) {
+    throw new Error("CORS allowed a non-Claude origin");
+  }
+  const corsAllowed = await fetch(`${baseUrl}/.well-known/oauth-authorization-server`, {
+    headers: { origin: "https://claude.ai" },
+  });
+  if (corsAllowed.headers.get("access-control-allow-origin") !== "https://claude.ai") {
+    throw new Error("CORS did not allow https://claude.ai");
+  }
+
   const health = await expectStatus("/health", 200);
   const healthText = await health.text();
   if (!healthText.includes("OK")) {
@@ -170,6 +183,30 @@ async function main() {
   });
   if (badRedirect.status !== 400) {
     throw new Error(`non-https redirect expected 400, got ${badRedirect.status}`);
+  }
+  const evilHttps = await fetch(`${baseUrl}/oauth/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      client_name: "Evil",
+      redirect_uris: ["https://evil.example/callback"],
+      token_endpoint_auth_method: "none",
+    }),
+  });
+  if (evilHttps.status !== 400) {
+    throw new Error(`third-party https redirect expected 400, got ${evilHttps.status}`);
+  }
+  const aliasRegister = await fetch(`${baseUrl}/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      client_name: "Claude",
+      redirect_uris: [redirectUri],
+      token_endpoint_auth_method: "none",
+    }),
+  });
+  if (aliasRegister.status !== 201) {
+    throw new Error(`/register alias expected 201, got ${aliasRegister.status}`);
   }
 
   const wrong = await fetch(`${baseUrl}/oauth/authorize`, {
@@ -275,6 +312,39 @@ async function main() {
     throw new Error(`unexpected tools: ${names.join(", ")}`);
   }
 
+  const missingToken = await mcpCall(tokens.access_token, {
+    jsonrpc: "2.0",
+    id: 20,
+    method: "tools/call",
+    params: { name: "get_message_quota", arguments: {} },
+  });
+  const missingText = JSON.stringify(missingToken);
+  if (!missingText.includes("LINE Channel Access Token is not configured yet")) {
+    throw new Error(`missing LINE token error not returned: ${missingText}`);
+  }
+
+  const dummyToken = "local-verify-line-token-not-real";
+  const saved = await fetch(`${baseUrl}/setup`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      access_secret: ownerSecret,
+      channel_access_token: dummyToken,
+      destination_user_id: "Uverifydestination",
+    }),
+    redirect: "manual",
+  });
+  if (saved.status !== 303 && saved.status !== 302) {
+    throw new Error(`setup save expected redirect, got ${saved.status} ${await saved.text()}`);
+  }
+  const afterSetup = await (await expectStatus("/", 200)).text();
+  if (afterSetup.includes(dummyToken) || afterSetup.includes("Uverifydestination")) {
+    throw new Error("setup page leaked a saved LINE credential");
+  }
+  if (!afterSetup.includes("configured")) {
+    throw new Error("status page did not show configured LINE credentials");
+  }
+
   const refreshed = await (
     await expectStatus("/oauth/token", 200, {
       method: "POST",
@@ -362,6 +432,34 @@ async function main() {
 
   const lockClient = await registerClient();
   const lockPkce = pkce();
+  let spoofLocked = false;
+  for (let i = 0; i < 25; i += 1) {
+    const attempt = await fetch(`${baseUrl}/oauth/authorize`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        "x-forwarded-for": `203.0.113.${i}`,
+      },
+      body: new URLSearchParams({
+        response_type: "code",
+        client_id: lockClient.client_id,
+        redirect_uri: redirectUri,
+        state: "spoof-state",
+        code_challenge: lockPkce.challenge,
+        code_challenge_method: "S256",
+        access_secret: "definitely-wrong-secret",
+      }),
+      redirect: "manual",
+    });
+    if (attempt.status === 429) {
+      spoofLocked = true;
+      break;
+    }
+  }
+  if (!spoofLocked) {
+    throw new Error("spoofed forwarded-for headers bypassed brute-force protection");
+  }
+
   let saw429 = false;
   for (let i = 0; i < 6; i += 1) {
     const attempt = await fetch(`${baseUrl}/oauth/authorize`, {

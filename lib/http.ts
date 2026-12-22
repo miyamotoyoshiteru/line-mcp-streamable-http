@@ -1,16 +1,28 @@
-export const CORS_HEADERS: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers":
-    "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID",
-  "Access-Control-Expose-Headers": "Mcp-Session-Id, WWW-Authenticate",
-  "Access-Control-Max-Age": "86400",
-};
+const ALLOWED_CORS_ORIGINS = new Set(["https://claude.ai", "https://claude.com"]);
 
-export function withCors(response: Response): Response {
+export function corsHeaders(request?: Request): Record<string, string> {
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers":
+      "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID",
+    "Access-Control-Expose-Headers": "Mcp-Session-Id, WWW-Authenticate",
+    "Access-Control-Max-Age": "86400",
+    Vary: "Origin",
+  };
+  const origin = request?.headers.get("origin") ?? "";
+  if (ALLOWED_CORS_ORIGINS.has(origin)) {
+    headers["Access-Control-Allow-Origin"] = origin;
+  }
+  return headers;
+}
+
+export function withCors(response: Response, request?: Request): Response {
   const headers = new Headers(response.headers);
-  for (const [key, value] of Object.entries(CORS_HEADERS)) {
+  for (const [key, value] of Object.entries(corsHeaders(request))) {
     headers.set(key, value);
+  }
+  if (!headers.has("Access-Control-Allow-Origin")) {
+    headers.delete("Access-Control-Allow-Origin");
   }
   return new Response(response.body, {
     status: response.status,
@@ -19,14 +31,15 @@ export function withCors(response: Response): Response {
   });
 }
 
-export function corsPreflight(): Response {
-  return new Response(null, { status: 204, headers: CORS_HEADERS });
+export function corsPreflight(request?: Request): Response {
+  return new Response(null, { status: 204, headers: corsHeaders(request) });
 }
 
 export function jsonResponse(
   body: unknown,
   status = 200,
   extraHeaders: Record<string, string> = {},
+  request?: Request,
 ): Response {
   return withCors(
     new Response(JSON.stringify(body), {
@@ -37,6 +50,7 @@ export function jsonResponse(
         ...extraHeaders,
       },
     }),
+    request,
   );
 }
 

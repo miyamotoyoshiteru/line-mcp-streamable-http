@@ -12,6 +12,8 @@ export async function POST(request: Request) {
         error_description: "OAuth secrets are not configured",
       },
       503,
+      {},
+      request,
     );
   }
   const form = await readFormOrJson(request);
@@ -22,6 +24,6 @@ export async function POST(request: Request) {
   });
 }
 
-export async function OPTIONS() {
-  return corsPreflight();
+export async function OPTIONS(request: Request) {
+  return corsPreflight(request);
 }

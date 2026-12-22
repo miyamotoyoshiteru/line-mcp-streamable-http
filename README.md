@@ -23,10 +23,10 @@ Set these as environment variables / App Secrets. Do not hardcode them.
 
 | Name | Purpose |
 | --- | --- |
-| `CHANNEL_ACCESS_TOKEN` | LINE Messaging API channel access token |
-| `DESTINATION_USER_ID` | Optional default LINE user ID |
-| `OAUTH_ACCESS_SECRET` | Owner secret entered on the consent page |
-| `OAUTH_SIGNING_SECRET` | HMAC key for authorization codes and tokens |
+| `OAUTH_ACCESS_SECRET` | Owner secret entered on the consent and setup pages |
+| `OAUTH_SIGNING_SECRET` | HMAC key for authorization codes and tokens, and the source key for encrypting LINE credentials |
+
+The LINE channel access token and optional destination user ID are entered on the owner setup form and stored encrypted in Postgres. They are not app environment secrets.
 
 The server starts even when `CHANNEL_ACCESS_TOKEN` is missing. Tool calls then return a configuration error.
 

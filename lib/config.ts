@@ -21,14 +21,6 @@ export function isConfigured(name: string): boolean {
   return envValue(name) !== "";
 }
 
-export function channelAccessToken(): string {
-  return envValue("CHANNEL_ACCESS_TOKEN");
-}
-
-export function destinationUserId(): string {
-  return envValue("DESTINATION_USER_ID");
-}
-
 export function oauthAccessSecret(): string {
   return envValue("OAUTH_ACCESS_SECRET");
 }
@@ -37,10 +29,8 @@ export function oauthSigningSecret(): string {
   return envValue("OAUTH_SIGNING_SECRET");
 }
 
-export function configurationStatus() {
+export function oauthConfigurationStatus() {
   return {
-    CHANNEL_ACCESS_TOKEN: isConfigured("CHANNEL_ACCESS_TOKEN"),
-    DESTINATION_USER_ID: isConfigured("DESTINATION_USER_ID"),
     OAUTH_ACCESS_SECRET: isConfigured("OAUTH_ACCESS_SECRET"),
     OAUTH_SIGNING_SECRET: isConfigured("OAUTH_SIGNING_SECRET"),
   };

@@ -140,9 +140,19 @@ export function isAllowedRedirectUri(uri: string): boolean {
   }
   if (parsed.username || parsed.password) return false;
   if (!parsed.hostname) return false;
-  if (parsed.protocol === "https:") return true;
+  if (
+    parsed.protocol === "https:" &&
+    (parsed.hostname === "claude.ai" || parsed.hostname === "claude.com")
+  ) {
+    return true;
+  }
   // Claude Code uses RFC 8252 loopback redirects on http://localhost or 127.0.0.1.
-  if (parsed.protocol === "http:" && isLoopbackHost(parsed.hostname)) return true;
+  if (
+    parsed.protocol === "http:" &&
+    (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
+  ) {
+    return true;
+  }
   return false;
 }
 

@@ -52,7 +52,12 @@ export async function POST(request: Request) {
     }
     const wantsJson = (request.headers.get("accept") ?? "").includes("application/json");
     if (wantsJson) {
-      return jsonResponse({ error: "invalid_grant", error_description: "owner secret is incorrect" }, 401);
+      return jsonResponse(
+        { error: "invalid_grant", error_description: "owner secret is incorrect" },
+        401,
+        {},
+        request,
+      );
     }
     return htmlResponse(renderRevokeAllPage({ error: "The owner secret is incorrect." }), 401);
   }
@@ -61,7 +66,7 @@ export async function POST(request: Request) {
   await revokeAllTokens();
   const wantsJson = (request.headers.get("accept") ?? "").includes("application/json");
   if (wantsJson) {
-    return jsonResponse({ revoked: true });
+    return jsonResponse({ revoked: true }, 200, {}, request);
   }
   return htmlResponse(renderRevokeAllPage({ success: "All access and refresh tokens have been revoked." }));
 }
