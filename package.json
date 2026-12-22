@@ -10,7 +10,8 @@
     "dev": "next dev --port 3000",
     "build": "next build && node scripts/migrate.mjs",
     "start": "next start --port 3000",
-    "verify": "node scripts/verify.mjs"
+    "verify": "node scripts/verify.mjs",
+    "test:origin": "node --experimental-strip-types scripts/test-origin.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.4",

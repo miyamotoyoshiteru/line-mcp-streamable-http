@@ -1,20 +1,9 @@
 import { headers } from "next/headers";
 import { oauthConfigurationStatus } from "@/lib/config";
 import { lineConfigStatus } from "@/lib/line-config";
-import { mcpResourceUrl } from "@/lib/origin";
+import { mcpResourceUrl, publicOriginFromHeaders } from "@/lib/origin";
 
 export const dynamic = "force-dynamic";
-
-function originFromHeaders(headerStore: Headers): string {
-  const configured = process.env.PUBLIC_BASE_URL?.trim().replace(/\/$/, "");
-  if (configured) return configured;
-  const proto = headerStore.get("x-forwarded-proto")?.split(",")[0]?.trim() || "http";
-  const host =
-    headerStore.get("x-forwarded-host")?.split(",")[0]?.trim() ||
-    headerStore.get("host") ||
-    "localhost:3000";
-  return `${proto}://${host}`;
-}
 
 function StatusPill({ ok, optional = false }: { ok: boolean; optional?: boolean }) {
   if (ok) return <span className="pill ok">configured</span>;
@@ -24,7 +13,7 @@ function StatusPill({ ok, optional = false }: { ok: boolean; optional?: boolean 
 
 export default async function HomePage() {
   const headerStore = await headers();
-  const origin = originFromHeaders(headerStore);
+  const origin = publicOriginFromHeaders(headerStore);
   const oauthStatus = oauthConfigurationStatus();
   const lineStatus = await lineConfigStatus();
   const mcpUrl = mcpResourceUrl(origin);
